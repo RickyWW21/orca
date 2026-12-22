@@ -3,6 +3,8 @@ import { makeTestBot } from '../../bots/bot.test-fixture'
 import type { BotGroup } from '../../../shared/bots/bot-group'
 import { botGroupRoomMailAddress } from '../../../shared/bots/bot-group-room-mail'
 import { OrchestrationDb } from '../orchestration/db/orchestration-db'
+// Transform the runtime during collection. Each test still imports its own copy after resetModules.
+import '../orca-runtime'
 
 const sessionId = 'bot-group-member-scout'
 const room: BotGroup = {

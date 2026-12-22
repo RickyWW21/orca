@@ -162,7 +162,7 @@ describe.skipIf(!isWindows || !e2eOptIn)('computer-use Windows e2e (Notepad)', (
         '$form.TopMost = $true',
         '$form.ShowInTaskbar = $false',
         '$form.BackColor = [System.Drawing.Color]::FromArgb(255, 0, 255)',
-        `$form.Bounds = New-Object System.Drawing.Rectangle(${bounds.x}, ${bounds.y}, ${bounds.width}, ${bounds.height})`
+        '$form.Bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen'
       ].join('\n')
     )
     try {
