@@ -144,33 +144,32 @@ describe.skipIf(!isWindows || !e2eOptIn)('computer-use Windows e2e (Notepad)', (
   })
 
   test('a covered window screenshot shows the window, not what covers it', async () => {
-    const app = getNotepadAppSelector()
-    const notepadWindow = parseJsonOutput<{ result: ComputerListWindowsResult }>(
-      (await runOrcaCli(['computer', 'list-windows', '--app', app, '--json'])).stdout
-    ).result.windows[0]
-    const bounds = {
-      x: notepadWindow.x ?? 0,
-      y: notepadWindow.y ?? 0,
-      width: notepadWindow.width,
-      height: notepadWindow.height
-    }
-    const cover = await launchWindowFixture(
+    const fixture = await launchWindowFixture(
       [
-        "$form.Text = 'orca-e2e-cover'",
-        "$form.FormBorderStyle = 'None'",
-        "$form.StartPosition = 'Manual'",
-        '$form.TopMost = $true',
-        '$form.ShowInTaskbar = $false',
-        '$form.BackColor = [System.Drawing.Color]::FromArgb(255, 0, 255)',
-        '$form.Bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen'
-      ].join('\n')
+        "$form.Text = 'orca-e2e-covered'",
+        "$form.StartPosition = 'CenterScreen'",
+        '$form.Controls.Add((New-Object System.Windows.Forms.Button))',
+        '$cover = New-Object System.Windows.Forms.Form',
+        "$cover.FormBorderStyle = 'None'",
+        "$cover.StartPosition = 'Manual'",
+        '$cover.BackColor = [System.Drawing.Color]::Magenta',
+        '$cover.TopMost = $true'
+      ].join('\n'),
+      '$cover.Bounds = $form.Bounds; $cover.Show($form); $cover.Refresh()'
     )
     try {
-      // Prove the cover really hides Notepad, so the screenshot check below can fail.
+      const app = `pid:${fixture.pid}`
+      const target = parseJsonOutput<{ result: ComputerListWindowsResult }>(
+        (await runOrcaCli(['computer', 'list-windows', '--app', app, '--json'])).stdout
+      ).result.windows[0]
+      expect(target.title).toBe('orca-e2e-covered')
+      const bounds = { ...target, x: target.x ?? 0, y: target.y ?? 0 }
       expect(await countMagentaPixelRatio(bounds)).toBeGreaterThan(0.9)
       const state = parseJsonOutput<{ result: ComputerSnapshotResult }>(
         (await runOrcaCli(['computer', 'get-app-state', '--app', app, '--json'])).stdout
       )
+      expect(state.result.snapshot.window.id).toBe(target.id)
+      expect(await countMagentaPixelRatio(bounds)).toBeGreaterThan(0.9)
       const screenshotPath = state.result.screenshot?.path
       if (!screenshotPath) {
         throw new Error(`no screenshot: ${JSON.stringify(state.result.screenshotStatus)}`)
@@ -178,7 +177,7 @@ describe.skipIf(!isWindows || !e2eOptIn)('computer-use Windows e2e (Notepad)', (
       // A screen copy of the covered bounds would be almost entirely the magenta cover.
       expect(await countMagentaPixelRatio(screenshotPath)).toBeLessThan(0.01)
     } finally {
-      await closeWindowFixture(cover)
+      await closeWindowFixture(fixture)
     }
   })
 
