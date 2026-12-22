@@ -1,6 +1,14 @@
 // Global pnpm store shares addon dirs: compile in private scratch, probe fresh process, then publish immutable per-ABI build/<entry>.
 // Never replace usable published entry, even for forced rebuild, or running worktrees lose their binary.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync
+} from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -136,12 +144,35 @@ export function ensureSharedNativeBuild({
       rmSync(stagingDir, { recursive: true, force: true })
       throw new Error(`the freshly built ${moduleName} is unusable: ${stagedReason}`)
     }
+    let renameError
     const published = publishSharedTree(stagingDir, entryDir, {
-      isUsable: (dir) => checkBuildDir(dir) === null
+      isUsable: (dir) => checkBuildDir(dir) === null,
+      rename(from, to) {
+        // Windows can briefly lock the staged addon after the load probe exits.
+        for (let retries = 0; ; retries++) {
+          try {
+            return renameSync(from, to)
+          } catch (error) {
+            if (
+              process.platform !== 'win32' ||
+              error.code !== 'EPERM' ||
+              retries >= 3 ||
+              existsSync(to)
+            ) {
+              renameError = error
+              throw error
+            }
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+          }
+        }
+      }
     })
     if (!published) {
       const reason = checkBuildDir(entryDir)
       if (reason !== null) {
+        if (renameError) {
+          throw renameError
+        }
         throw new Error(`could not publish ${entryDir}, and what is there is unusable: ${reason}`)
       }
       log(`Another worktree published ${entryDir} first; using it.`)

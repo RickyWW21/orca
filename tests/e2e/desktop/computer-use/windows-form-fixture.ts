@@ -106,7 +106,9 @@ export async function countMagentaPixelRatio(source: string | ScreenRect): Promi
     'Write-Output "$magenta $samples"'
   ].join('\n')
   const output = await new Promise<string>((resolve, reject) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      windowsHide: true
+    })
     let stdout = ''
     child.stdout.on('data', (chunk) => (stdout += chunk))
     child.on('error', reject)
