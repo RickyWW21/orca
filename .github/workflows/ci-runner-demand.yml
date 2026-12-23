@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 4 * * *'
   workflow_dispatch:
+    inputs:
+      window_end:
+        description: UTC end of the 24-hour window (ISO 8601, defaults to the current hour)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -26,6 +31,7 @@ jobs:
       - name: Measure the previous complete 24 hours
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_METRICS_END: ${{ inputs.window_end }}
         run: node config/scripts/ci/runner-capacity/ci-runner-demand.mjs
       - uses: actions/upload-artifact@v7
         with:

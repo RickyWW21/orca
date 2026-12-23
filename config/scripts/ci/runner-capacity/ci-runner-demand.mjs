@@ -2,27 +2,62 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { runnerDemand, sampleWorkflowRuns } from './ci-runner-metrics.mjs'
 
+const JOBS_PAGE_SIZE = 50
+const JOBS_CONCURRENCY = 2
+const API_ATTEMPTS = 4
+
 async function api(path, env) {
-  // Hundreds of calls per report make transient 5xx responses routine.
   for (let attempt = 1; ; attempt++) {
-    const response = await fetch(
-      `${env.GITHUB_API_URL ?? 'https://api.github.com'}/repos/${env.GITHUB_REPOSITORY}/${path}`,
-      {
-        headers: {
-          Authorization: `Bearer ${env.GH_TOKEN}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28'
-        },
-        signal: AbortSignal.timeout(30_000)
+    let failure
+    let retryAfterMs = 0
+    try {
+      const response = await fetch(
+        `${env.GITHUB_API_URL ?? 'https://api.github.com'}/repos/${env.GITHUB_REPOSITORY}/${path}`,
+        {
+          headers: {
+            Authorization: `Bearer ${env.GH_TOKEN}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28'
+          },
+          signal: AbortSignal.timeout(30_000)
+        }
+      )
+      if (response.ok) {
+        return await response.json()
       }
+      const retryAfter = response.headers.get('retry-after')
+      const rateLimited = response.headers.get('x-ratelimit-remaining') === '0'
+      const status = response.status
+      const requestId = response.headers.get('x-github-request-id') ?? 'unknown'
+      failure = new Error(`Actions API GET ${path}: HTTP ${status} (request ID ${requestId})`)
+      await response.body?.cancel()
+      if (retryAfter !== null) {
+        const seconds = Number(retryAfter)
+        retryAfterMs = Number.isFinite(seconds)
+          ? seconds * 1000
+          : Date.parse(retryAfter) - Date.now()
+      } else if (rateLimited) {
+        retryAfterMs = Number(response.headers.get('x-ratelimit-reset')) * 1000 - Date.now()
+      } else if (status === 429) {
+        retryAfterMs = 60_000
+      }
+      if (status < 500 && status !== 429 && !(status === 403 && (retryAfter || rateLimited))) {
+        throw failure
+      }
+    } catch (error) {
+      if (!(error instanceof TypeError) && error?.name !== 'TimeoutError') {
+        throw error
+      }
+      failure = new Error(`Actions API GET ${path}: ${error.message}`, { cause: error })
+    }
+    if (attempt === API_ATTEMPTS || retryAfterMs > 60_000) {
+      throw failure
+    }
+    const delayMs = Math.max(retryAfterMs || 0, 2 ** attempt * 1000 + Math.random() * 1000)
+    console.warn(
+      `${failure.message}. Retrying in ${Math.ceil(delayMs / 1000)}s (${attempt}/${API_ATTEMPTS - 1})`
     )
-    if (response.ok) {
-      return response.json()
-    }
-    if (response.status < 500 || attempt === 3) {
-      throw new Error(`Actions API: ${response.status}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, attempt * 5000))
+    await new Promise((resolve) => setTimeout(resolve, delayMs))
   }
 }
 
@@ -50,7 +85,7 @@ async function collectRuns(sinceMs, untilMs, request) {
 }
 
 export async function collectRunnerDemand(env = process.env, request = (path) => api(path, env)) {
-  const end = new Date(env.CI_METRICS_END ?? Date.now())
+  const end = new Date(env.CI_METRICS_END || Date.now())
   end.setUTCMinutes(0, 0, 0)
   if (!Number.isFinite(end.getTime())) {
     throw new Error('Invalid window end')
@@ -62,13 +97,13 @@ export async function collectRunnerDemand(env = process.env, request = (path) =>
   }
   const samples = sampleWorkflowRuns(runs)
   // Bound API concurrency and preserve every selected observation, including zero-job runs.
-  for (let index = 0; index < samples.length; index += 4) {
+  for (let index = 0; index < samples.length; index += JOBS_CONCURRENCY) {
     await Promise.all(
-      samples.slice(index, index + 4).map(async (sample) => {
-        const path = `actions/runs/${sample.run.id}/jobs?per_page=100&filter=all`
+      samples.slice(index, index + JOBS_CONCURRENCY).map(async (sample) => {
+        const path = `actions/runs/${sample.run.id}/jobs?per_page=${JOBS_PAGE_SIZE}&filter=all`
         const first = await request(path)
         sample.jobs = first.jobs
-        for (let page = 2; page <= Math.ceil(first.total_count / 100); page++) {
+        for (let page = 2; page <= Math.ceil(first.total_count / JOBS_PAGE_SIZE); page++) {
           sample.jobs.push(...(await request(`${path}&page=${page}`)).jobs)
         }
       })
